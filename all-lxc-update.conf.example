@@ -1,0 +1,20 @@
+# Copy to all-lxc-update.conf and adjust. Lines are KEY=value (the file is parsed, not executed).
+
+# yes / no — set to no if your storage does not support snapshots (e.g. "dir")
+ENABLE_SNAPSHOTS=yes
+MAX_SNAPSHOTS=5
+
+# Containers with this Proxmox tag are skipped
+SKIP_TAG=noupdate
+# Comma separated CTIDs to skip / to process exclusively
+EXCLUDE_CTIDS=
+ONLY_CTIDS=
+
+# yes = also "docker compose pull && up -d" for running compose projects
+DOCKER_UPDATE=no
+# yes = run "pct fstrim" after updating (frees space on thin storage)
+FSTRIM=no
+
+# Notifications (optional)
+NTFY_URL=
+MAIL_TO=

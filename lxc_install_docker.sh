@@ -1,124 +1,172 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # ===============================================================================
 # LXC Docker Installation Script
-# Installs Docker inside an existing LXC container
+# Installs Docker Engine + Compose plugin inside an existing Debian/Ubuntu LXC.
+# Checks the required container features (nesting, keyctl), starts the container
+# if needed and is safe to re-run (skips installation when Docker is present).
 #
-# Usage: bash /root/scripts/lxc_install_docker.sh <ctid>
+# Usage: ./lxc_install_docker.sh [options] <ctid>
+#        ./lxc_install_docker.sh --help
 # ===============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
 
-# Colors
-GREEN='\e[32m'
-BLUE='\e[34m'
-RED='\e[31m'
-RESET='\e[0m'
+ASSUME_YES=0
+USERS=""
+LOG_ROTATION=1
+REINSTALL=0
+NVIDIA_GPU=auto
+CTID=""
 
-# ===============================================================================
-# Functions
-# ===============================================================================
+usage() {
+    cat <<EOF
+Usage: $0 [options] <ctid>
 
-install_docker() {
-    local ctid="$1"
+Options:
+  --users a,b          Users to add to the 'docker' group
+                       (default: primary user from the container notes / UID 1000)
+  --no-log-rotation    Do not create /etc/docker/daemon.json with log rotation
+  --reinstall          Run the installation even if Docker is already present
+  --no-nvidia          Do not enable the NVIDIA GPU for Docker (default: automatic
+                       when the container has a working NVIDIA driver)
+  -y, --yes            Do not ask (set missing features, restart the container)
+  -h, --help           Show this help
 
-    echo -e "${BLUE}=== Installing Docker in LXC $ctid ===${RESET}"
-
-    # Check if LXC exists
-    if ! pct status "$ctid" &>/dev/null; then
-        echo -e "${RED}Error: LXC $ctid does not exist${RESET}"
-        return 1
-    fi
-
-    # Get OS type
-    local os_type
-    os_type=$(pct config "$ctid" | grep "ostype:" | awk '{print $2}')
-    if [[ -z "$os_type" ]]; then
-        os_type="debian"
-    fi
-
-    echo "OS Type: $os_type"
-
-    # Install Docker
-    echo -e "${BLUE}Installing Docker...${RESET}"
-    pct exec "$ctid" -- bash -c "
-        set -e
-
-        # Remove old Docker
-        apt-get remove -y docker docker-engine docker.io containerd runc || true
-
-        # Install prerequisites
-        apt-get update
-        apt-get install -y ca-certificates curl gnupg lsb-release
-
-        # Add Docker GPG key
-        install -m 0755 -d /etc/apt/keyrings
-        curl -fsSL https://download.docker.com/linux/$os_type/gpg -o /etc/apt/keyrings/docker.asc
-        chmod a+r /etc/apt/keyrings/docker.asc
-
-        # Add Docker repository
-        echo \\
-            \"deb [arch=\$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$os_type \\
-            \$(. /etc/os-release && echo \"\$VERSION_CODENAME\") stable\" | \\
-            tee /etc/apt/sources.list.d/docker.list > /dev/null
-
-        # Install Docker
-        apt-get update
-        apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-
-        # Start Docker
-        systemctl start docker
-        systemctl enable docker
-
-        echo 'Docker installed successfully'
-    "
-
-    # Add user to docker group (extract from description or fallback to first UID 1000)
-    local user
-    user=$(pct config "$ctid" 2>/dev/null | grep -oP '(?<=primary_user=)[a-zA-Z0-9_-]+' || true)
-    if [[ -z "$user" ]]; then
-        user=$(pct exec "$ctid" -- awk -F: '$3 == 1000 {print $1}' /etc/passwd || echo "root")
-    fi
-    pct exec "$ctid" -- bash -c "id -u $user &>/dev/null && usermod -aG docker $user || true"
-
-    # Verify Docker is running
-    echo -e "${BLUE}Verifying Docker...${RESET}"
-    local docker_version
-    docker_version=$(pct exec "$ctid" -- docker --version 2>&1)
-    pct exec "$ctid" -- systemctl is-active --quiet docker || {
-        echo -e "${RED}Error: Docker daemon is not running!${RESET}"
-        return 1
-    }
-
-    echo ""
-    echo -e "${GREEN}=== Docker Installed Successfully ===${RESET}"
-    echo "CTID: $ctid"
-    echo "$docker_version"
-    echo ""
-    echo "Next steps:"
-    echo "  - Install Portainer: bash $SCRIPT_DIR/lxc_install_portainer.sh $ctid"
-    echo "  - Or run: pct exec $ctid -- docker run hello-world"
-
-    return 0
+Example:
+  $0 105
+  $0 --users jan,admin 105
+EOF
 }
 
-# ===============================================================================
-# Main
-# ===============================================================================
+need_arg() { [[ $# -ge 2 && -n "$2" ]] || die "Option $1 requires a value (see --help)."; }
 
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    if [[ $# -lt 1 ]]; then
-        echo "Usage: $0 <ctid>"
-        echo ""
-        echo "Arguments:"
-        echo "  ctid - Container ID of existing LXC"
-        echo ""
-        echo "Examples:"
-        echo "  $0 100"
-        echo "  $0 101"
-        exit 1
+while (( $# )); do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -y|--yes) ASSUME_YES=1; shift ;;
+        --users) need_arg "$@"; USERS="$2"; shift 2 ;;
+        --no-log-rotation) LOG_ROTATION=0; shift ;;
+        --reinstall) REINSTALL=1; shift ;;
+        --no-nvidia) NVIDIA_GPU=0; shift ;;
+        -*) die "Unknown option: $1 (see --help)" ;;
+        *) [[ -z "$CTID" ]] || die "Only one CTID expected."; CTID="$1"; shift ;;
+    esac
+done
+[[ -n "$CTID" ]] || { usage; exit 1; }
+
+confirm() { [[ "$ASSUME_YES" == 1 ]] || ask_yes_no "$1" y; }
+
+# Docker needs nesting=1; unprivileged containers also need keyctl=1
+ensure_features() {
+    local features unpriv new f
+    local -a want=(nesting=1)
+    features="$(ct_config_value "$CTID" features)"
+    unpriv="$(ct_config_value "$CTID" unprivileged)"
+    if [[ "$unpriv" == 1 ]]; then want+=(keyctl=1); fi
+
+    new="$features"
+    for f in "${want[@]}"; do
+        if [[ ",$new," != *",$f,"* ]]; then
+            # drop a conflicting value such as nesting=0, then add the wanted one
+            new="$(printf '%s' "$new" | sed -E "s/(^|,)${f%%=*}=[^,]*//g; s/^,//")"
+            new="${new:+$new,}$f"
+        fi
+    done
+    if [[ "$new" == "$features" ]]; then
+        return 0
     fi
-    
-    install_docker "$1"
-fi
+
+    warn "Container $CTID lacks features required by Docker (current: '${features:-none}')."
+    confirm "Set features to '$new'? A running container will be restarted." \
+        || die "Docker cannot run without nesting=1. Aborting."
+    pct set "$CTID" --features "$new"
+    if ct_is_running "$CTID"; then
+        info "Restarting container $CTID..."
+        pct reboot "$CTID"
+    fi
+    ok "Features set to $new"
+}
+
+add_users_to_group() {
+    local u added=0
+    local -a list=()
+    if [[ -z "$USERS" ]]; then
+        USERS="$(ct_primary_user "$CTID")"
+    fi
+    IFS=',' read -ra list <<< "${USERS//[[:space:]]/}"
+    for u in "${list[@]}"; do
+        if [[ -z "$u" || "$u" == root ]]; then continue; fi
+        if ! validate_username "$u"; then continue; fi
+        if ct_exec "$CTID" id "$u" >/dev/null 2>&1; then
+            ct_exec "$CTID" usermod -aG docker "$u"
+            ok "User '$u' added to the docker group (log in again to apply)"
+            added=1
+        else
+            warn "User '$u' does not exist in the container, skipped."
+        fi
+    done
+    if [[ "$added" == 1 ]]; then
+        warn "Members of the 'docker' group are effectively root inside the container."
+    fi
+}
+
+main() {
+    local os version compose
+
+    require_root
+    require_pve
+    setup_logging "lxc-docker-$CTID"
+    header "Installing Docker in LXC $CTID"
+
+    validate_ctid_existing "$CTID" || exit 1
+    os="$(ct_ostype "$CTID")"
+    case "$os" in
+        debian|ubuntu) echo "OS type: $os" ;;
+        *) die "Unsupported OS type '${os:-unknown}' — only Debian and Ubuntu are supported." ;;
+    esac
+
+    ensure_features
+
+    if ! ct_is_running "$CTID"; then
+        info "Starting container $CTID..."
+        pct start "$CTID"
+    fi
+    wait_for_boot "$CTID" 90 || die "Container $CTID did not finish booting."
+    wait_for_network "$CTID" 90 || die "No working DNS in container $CTID — cannot download Docker."
+
+    if ct_exec "$CTID" sh -c 'command -v docker' >/dev/null 2>&1 && [[ "$REINSTALL" == 0 ]]; then
+        ok "Docker is already installed — skipping installation (use --reinstall to force)."
+    else
+        ct_run_script "$CTID" "$SCRIPT_DIR/lib/ct/docker_install.sh" "$os" "$LOG_ROTATION"
+    fi
+
+    add_users_to_group
+
+    info "Verifying Docker..."
+    ct_exec "$CTID" systemctl is-active --quiet docker || die "Docker daemon is not running! Check: pct exec $CTID -- journalctl -u docker"
+    version="$(ct_exec "$CTID" docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)"
+    compose="$(ct_exec "$CTID" docker compose version --short 2>/dev/null || echo missing)"
+    ct_add_tag "$CTID" docker
+
+    # A container with an NVIDIA GPU gets GPU support for Docker automatically
+    local docker_gpu=no
+    if [[ "$NVIDIA_GPU" != 0 ]] && ct_has_nvidia "$CTID"; then
+        if ct_setup_nvidia_docker "$CTID"; then docker_gpu=yes; else warn "Docker GPU setup failed."; fi
+    fi
+
+    echo ""
+    header "Docker ready in LXC $CTID"
+    echo "Docker Engine : $version"
+    echo "Compose plugin: $compose"
+    if [[ "$docker_gpu" == yes ]]; then echo "NVIDIA GPU    : enabled for Docker containers"; fi
+    echo ""
+    echo "Next steps:"
+    echo "  - Portainer: $SCRIPT_DIR/lxc_install_portainer.sh $CTID"
+    echo "  - Test:      pct exec $CTID -- docker run --rm hello-world"
+}
+
+main

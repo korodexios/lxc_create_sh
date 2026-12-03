@@ -1,0 +1,8 @@
+# Shell scripts must keep LF line endings, otherwise bash on Proxmox fails
+# with "$'\r': command not found" (e.g. after copying from Windows).
+* text=auto
+*.sh text eol=lf
+*.conf text eol=lf
+*.example text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

@@ -6,6 +6,7 @@ id_*
 
 # Lokálne nastavenia a uložené defaulty (obsahujú heslá a mená)
 .lxc_defaults
+all-lxc-update.conf
 *.env
 config.local
 
