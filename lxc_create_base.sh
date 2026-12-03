@@ -143,12 +143,10 @@ create_base_lxc() {
         cat /etc/timezone
     "
 
-    # Basic setup
-    echo -e "${BLUE}Setting up system...${RESET}"
+    # Basic system setup (locales & core packages)
+    echo -e "${BLUE}Setting up system packages and locales...${RESET}"
     pct exec "$ctid" -- bash -c "
         set -e
-
-        # Generate locale FIRST to avoid perl warnings during apt
         sed -i '/en_US.UTF-8/s/^# //' /etc/locale.gen 2>/dev/null || true
         echo 'en_US.UTF-8 UTF-8' >> /etc/locale.gen
         locale-gen en_US.UTF-8
@@ -159,42 +157,48 @@ create_base_lxc() {
         apt-get update
         apt-get upgrade -y
         apt-get install -y sudo curl wget vim nano htop net-tools locales
-
-        # Helper funkcia na vytvorenie používateľa a nastavenie SSH
-        create_account() {
-            local u="\$1"
-            if ! id "\$u" &>/dev/null; then
-                useradd -m -s /bin/bash "\$u"
-                echo "User '\$u' created successfully"
-            fi
-            echo "\$u:$DEFAULT_PASS" | chpasswd
-            usermod -aG sudo "\$u"
-
-            if [ -f /root/.ssh/authorized_keys ]; then
-                mkdir -p "/home/\$u/.ssh"
-                cp /root/.ssh/authorized_keys "/home/\$u/.ssh/authorized_keys"
-                chown -R "\$u:\$u" "/home/\$u/.ssh"
-                chmod 700 "/home/\$u/.ssh"
-                chmod 600 "/home/\$u/.ssh/authorized_keys"
-            fi
-        }
-
-        # Create primary user only if defined
-        if [[ -n "$DEFAULT_USER" ]]; then
-            create_account "$DEFAULT_USER"
-        fi
-
-        # Create extra users if defined
-        if [[ -n "$DEFAULT_EXTRA_USERS" ]]; then
-            IFS=',' read -ra EXTRAS <<< "$DEFAULT_EXTRA_USERS"
-            for extra in "\${EXTRAS[@]}"; do
-                extra=\$(echo "\$extra" | tr -d ' ')
-                if [[ -n "\$extra" ]]; then
-                    create_account "\$extra"
-                fi
-            done
-        fi
     "
+
+    # Funkcia na bezpečné vytvorenie používateľa volaná priamo z hostiteľa
+    setup_user() {
+        local u="$1"
+        echo -e "${BLUE}Creating user '$u'...${RESET}"
+        pct exec "$ctid" -- bash -c "
+            if ! id '$u' &>/dev/null; then
+                useradd -m -s /bin/bash '$u'
+            fi
+            echo '$u:$DEFAULT_PASS' | chpasswd
+            usermod -aG sudo '$u'
+            if [ -f /root/.ssh/authorized_keys ]; then
+                mkdir -p /home/$u/.ssh
+                cp /root/.ssh/authorized_keys /home/$u/.ssh/authorized_keys
+                chown -R $u:$u /home/$u/.ssh
+                chmod 700 /home/$u/.ssh
+                chmod 600 /home/$u/.ssh/authorized_keys
+            fi
+        "
+        echo -e "${GREEN}✓ User '$u' configured successfully${RESET}"
+    }
+
+    # Vytvorenie primárneho používateľa (ak je zadaný)
+    if [[ -n "$DEFAULT_USER" && "$DEFAULT_USER" != "none" ]]; then
+        setup_user "$DEFAULT_USER"
+        pct set "$ctid" --description "primary_user=$DEFAULT_USER"
+    else
+        echo -e "${YELLOW}No primary user requested. Keeping root only.${RESET}"
+        pct set "$ctid" --description "primary_user=root"
+    fi
+
+    # Vytvorenie extra používateľov (ak sú zadaní)
+    if [[ -n "$DEFAULT_EXTRA_USERS" ]]; then
+        IFS=',' read -ra EXTRAS <<< "$DEFAULT_EXTRA_USERS"
+        for extra in "${EXTRAS[@]}"; do
+            extra=$(echo "$extra" | tr -d ' ')
+            if [[ -n "$extra" && "$extra" != "none" ]]; then
+                setup_user "$extra"
+            fi
+        done
+    fi
     
     # Nastavíme description kontajnera v Proxmoxe pre ďalšie skripty
     if [[ -n "$DEFAULT_USER" ]]; then
@@ -238,7 +242,6 @@ create_base_lxc() {
     echo "Next steps:"
     echo "  - Install Docker: bash $SCRIPT_DIR/lxc_install_docker.sh $ctid"
     echo "  - Install Portainer: bash $SCRIPT_DIR/lxc_install_portainer.sh $ctid"
-    echo "  - Both: bash $SCRIPT_DIR/lxc_install_docker_portainer.sh $ctid"
     
     return 0
 }
