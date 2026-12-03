@@ -47,7 +47,6 @@ Optional: put your SSH public key (`id_ed25519.pub` or `id_rsa.pub`) next to the
 | `lxc_module_validation.sh` | Validation helpers (compatibility wrapper around `lib/common.sh`). |
 | `lib/common.sh` | Shared library: output, prompts, validation, container helpers. |
 | `lib/ct/*.sh` | Scripts copied into and executed inside the container. |
-| `legacy/` | The old monolithic script, kept for reference only. |
 
 ---
 

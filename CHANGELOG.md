@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.1 — 2026-12-03
+
+### Removed
+- `legacy/` with the old monolithic script (still available in the git history).
+
 ## 2.3.0 — 2026-11-02
 
 ### Fixed
