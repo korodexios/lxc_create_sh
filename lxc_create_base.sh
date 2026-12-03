@@ -25,7 +25,12 @@ DEFAULT_ROOTFS_SIZE="${LXC_ROOTFS_SIZE:-4}"
 DEFAULT_CORES="${LXC_CORES:-2}"
 DEFAULT_MEMORY="${LXC_MEMORY:-2048}"
 DEFAULT_SWAP=0
-DEFAULT_USER="${LXC_USER:-user}"
+DEFAULT_USER="${LXC_USER:-}"
+# Normalize: trim whitespace; "none" means "no primary user" (root only)
+DEFAULT_USER="$(echo "$DEFAULT_USER" | tr -d '[:space:]')"
+if [[ "$DEFAULT_USER" == "none" ]]; then
+    DEFAULT_USER=""
+fi
 DEFAULT_EXTRA_USERS="${LXC_EXTRA_USERS:-}"
 DEFAULT_PASS="${LXC_PASS:-123456}"
 DEFAULT_BRIDGE="${LXC_BRIDGE:-vmbr0}"
@@ -94,6 +99,12 @@ create_base_lxc() {
         ostype="ubuntu"
     fi
     
+    # Description is set exactly once, here at creation time
+    local primary_desc="root"
+    if [[ -n "$DEFAULT_USER" ]]; then
+        primary_desc="$DEFAULT_USER"
+    fi
+
     # Create
     echo -e "${BLUE}Creating LXC...${RESET}"
     pct create "$ctid" "$template_name" \
@@ -109,7 +120,7 @@ create_base_lxc() {
         --hostname "$hostname" \
         --net0 "name=eth0,bridge=$DEFAULT_BRIDGE,ip=dhcp,type=veth" \
         --features "nesting=1" \
-        --description "primary_user=$DEFAULT_USER" \
+        --description "primary_user=$primary_desc" \
         --start true
     
     if [[ -f "$DEFAULT_SSH_KEY" ]]; then
@@ -160,64 +171,68 @@ create_base_lxc() {
     "
 
     # Funkcia na bezpečné vytvorenie používateľa volaná priamo z hostiteľa
+    # Meno a heslo sa posielajú base64-enkodovanou cestou, aby apostrofy v hesle
+    # alebo nečakané znaky v mene neprelomili príkaz v kontajneri.
     setup_user() {
         local u="$1"
+        local u_b64 p_b64
+        u_b64=$(printf '%s' "$u" | base64 -w0)
+        p_b64=$(printf '%s' "$DEFAULT_PASS" | base64 -w0)
         echo -e "${BLUE}Creating user '$u'...${RESET}"
         pct exec "$ctid" -- bash -c "
-            if ! id '$u' &>/dev/null; then
-                useradd -m -s /bin/bash '$u'
+            set -e
+            u=\$(echo '$u_b64' | base64 -d)
+            p=\$(echo '$p_b64' | base64 -d)
+            if ! id \"\$u\" &>/dev/null; then
+                useradd -m -s /bin/bash \"\$u\"
             fi
-            echo '$u:$DEFAULT_PASS' | chpasswd
-            usermod -aG sudo '$u'
+            echo \"\$u:\$p\" | chpasswd
+            usermod -aG sudo \"\$u\"
             if [ -f /root/.ssh/authorized_keys ]; then
-                mkdir -p /home/$u/.ssh
-                cp /root/.ssh/authorized_keys /home/$u/.ssh/authorized_keys
-                chown -R $u:$u /home/$u/.ssh
-                chmod 700 /home/$u/.ssh
-                chmod 600 /home/$u/.ssh/authorized_keys
+                mkdir -p \"/home/\$u/.ssh\"
+                cp /root/.ssh/authorized_keys \"/home/\$u/.ssh/authorized_keys\"
+                chown -R \"\$u:\$u\" \"/home/\$u/.ssh\"
+                chmod 700 \"/home/\$u/.ssh\"
+                chmod 600 \"/home/\$u/.ssh/authorized_keys\"
             fi
         "
         echo -e "${GREEN}✓ User '$u' configured successfully${RESET}"
     }
 
     # Vytvorenie primárneho používateľa (ak je zadaný)
-    if [[ -n "$DEFAULT_USER" && "$DEFAULT_USER" != "none" ]]; then
+    if [[ -n "$DEFAULT_USER" ]]; then
         setup_user "$DEFAULT_USER"
-        pct set "$ctid" --description "primary_user=$DEFAULT_USER"
     else
         echo -e "${YELLOW}No primary user requested. Keeping root only.${RESET}"
-        pct set "$ctid" --description "primary_user=root"
     fi
 
     # Vytvorenie extra používateľov (ak sú zadaní)
     if [[ -n "$DEFAULT_EXTRA_USERS" ]]; then
         IFS=',' read -ra EXTRAS <<< "$DEFAULT_EXTRA_USERS"
         for extra in "${EXTRAS[@]}"; do
-            extra=$(echo "$extra" | tr -d ' ')
+            extra=$(echo "$extra" | tr -d '[:space:]')
             if [[ -n "$extra" && "$extra" != "none" ]]; then
                 setup_user "$extra"
             fi
         done
     fi
-    
-    # Nastavíme description kontajnera v Proxmoxe pre ďalšie skripty
-    if [[ -n "$DEFAULT_USER" ]]; then
-        pct set "$ctid" --description "primary_user=$DEFAULT_USER"
-    else
-        pct set "$ctid" --description "primary_user=root"
-    fi
 
-    # Verify user was created properly
-    echo -e "${BLUE}Verifying user '$DEFAULT_USER'...${RESET}"
-    pct exec "$ctid" -- bash -c "
-        if ! id '$DEFAULT_USER' &>/dev/null; then
-            echo 'FATAL: User $DEFAULT_USER was not created!' >&2
-            exit 1
-        fi
-        getent passwd '$DEFAULT_USER'
-        echo 'User verified successfully'
-    "
-    
+    # Verify primary user was created properly (skip when there is none)
+    if [[ -n "$DEFAULT_USER" ]]; then
+        local v_b64
+        v_b64=$(printf '%s' "$DEFAULT_USER" | base64 -w0)
+        echo -e "${BLUE}Verifying user '$DEFAULT_USER'...${RESET}"
+        pct exec "$ctid" -- bash -c "
+            set -e
+            u=\$(echo '$v_b64' | base64 -d)
+            if ! id \"\$u\" &>/dev/null; then
+                echo \"FATAL: User \$u was not created!\" >&2
+                exit 1
+            fi
+            getent passwd \"\$u\"
+            echo 'User verified successfully'
+        "
+    fi
     # Verify time is correct
     echo -e "${BLUE}Verifying time...${RESET}"
     pct exec "$ctid" -- bash -c "
@@ -236,7 +251,11 @@ create_base_lxc() {
     echo "CTID: $ctid"
     echo "Hostname: $hostname"
     echo "IP: $ip"
-    echo "User: $DEFAULT_USER"
+    if [[ -n "$DEFAULT_USER" ]]; then
+        echo "User: $DEFAULT_USER"
+    else
+        echo "User: none (root only)"
+    fi
     echo "Password: $DEFAULT_PASS (change immediately!)"
     echo ""
     echo "Next steps:"
