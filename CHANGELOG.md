@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.0 — 2026-12-24
+
+### Added
+- A new container is shown as one overview: Enter creates it, a number changes just that line, `q` cancels. The same screen on the first and every later run.
+- `install.sh`: install or update with one command.
+- `tests/menu_test.sh`: menu tests on a fake Proxmox.
+
+### Changed
+- No "Is this right?" question after picking several items.
+- "Add to a container": Enter without a choice goes back.
+- Rarely used settings moved under "Advanced".
+
+### Fixed
+- End of input (Ctrl-D, closed pipe) no longer picks defaults or loops forever; the script stops.
+- `all-lxc-update.sh` lists containers updated without a snapshot in the summary and notification.
+- A failed template download or `pct set` / `pct reboot` in the menu is reported as a failure.
+
 ## 2.3.1 — 2026-12-03
 
 ### Removed

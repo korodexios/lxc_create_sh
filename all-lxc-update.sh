@@ -74,6 +74,7 @@ OK_LIST=()
 FAIL_LIST=()
 SKIP_LIST=()
 REBOOT_LIST=()
+NOSNAP_LIST=()
 
 # ==========================================
 # --- FUNKCIE ---
@@ -94,6 +95,7 @@ rotate_snapshots() {
     elif out="$(pct snapshot "$ctid" "$name" --description "Auto-záloha pred aktualizáciou $ts" 2>&1)"; then
         ok "Snapshot $name vytvorený."
     else
+        NOSNAP_LIST+=("$ctid")
         warn "Snapshot pre $ctid zlyhal: ${out:-neznáma chyba}"
         warn "Pokračujem bez snapshotu (storage bez podpory snapshotov? nastav ENABLE_SNAPSHOTS=no)."
         return 0
@@ -254,7 +256,8 @@ separator
 SUMMARY="Úspešne: ${#OK_LIST[@]} ${OK_LIST[*]:+(${OK_LIST[*]})}
 Chyby: ${#FAIL_LIST[@]} ${FAIL_LIST[*]:+(${FAIL_LIST[*]})}
 Preskočené: ${#SKIP_LIST[@]}
-Treba reštart: ${REBOOT_LIST[*]:-žiadny}"
+Treba reštart: ${REBOOT_LIST[*]:-žiadny}
+Bez snapshotu: ${NOSNAP_LIST[*]:-žiadny}"
 header "Súhrn"
 printf '%s\n' "$SUMMARY"
 if [[ -n "${LXC_LOG_FILE:-}" ]]; then info "Log: $LXC_LOG_FILE"; fi
@@ -263,5 +266,5 @@ if (( ${#FAIL_LIST[@]} > 0 )); then
     if [[ "$DRY_RUN" != 1 ]]; then send_notification "❌ LXC update na $(hostname): ${#FAIL_LIST[@]} chýb" "$SUMMARY"; fi
     exit 1
 fi
-if [[ "$DRY_RUN" != 1 ]]; then send_notification "✅ LXC update na $(hostname) OK" "$SUMMARY"; fi
+if [[ "$DRY_RUN" != 1 ]]; then send_notification "✅ LXC update na $(hostname) OK${NOSNAP_LIST[*]:+ (bez snapshotu: ${NOSNAP_LIST[*]})}" "$SUMMARY"; fi
 echo "🎉 Všetky LXC kontajnery boli spracované."

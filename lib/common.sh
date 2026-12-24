@@ -11,7 +11,7 @@
 _LXC_COMMON_LOADED=1
 
 # shellcheck disable=SC2034  # used by the scripts that source this file
-LXC_SCRIPTS_VERSION="2.3.0"
+LXC_SCRIPTS_VERSION="2.4.0"
 LXC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- Colors (off when stdout is not a terminal or NO_COLOR is set) ---
@@ -33,6 +33,7 @@ readonly RED GREEN YELLOW BLUE MAGENTA CYAN BOLD RESET
 separator() { printf '%s\n' "${CYAN}-----------------------------------------------------${RESET}"; }
 header()    { printf '%s\n' "${CYAN}${BOLD}=== $* ===${RESET}"; }
 info()      { printf '%s\n' "${BLUE}$*${RESET}"; }
+no_input()  { printf '\n' >&2; die "No input — stopped, nothing more was changed."; }
 ok()        { printf '%s\n' "${GREEN}✓ $*${RESET}"; }
 warn()      { printf '%s\n' "${YELLOW}⚠ $*${RESET}" >&2; }
 err()       { printf '%s\n' "${RED}✗ $*${RESET}" >&2; }
@@ -87,9 +88,9 @@ prompt() {
     local _lxc_var="$1" _lxc_q="$2" _lxc_def="${3-}" _lxc_ans=""
     _lxc_hint
     if [[ -n "$_lxc_def" ]]; then
-        read -r -p "${MAGENTA}${_lxc_q} (Enter = ${BOLD}${_lxc_def}${RESET}${MAGENTA}): ${RESET}" _lxc_ans || true
+        read -r -p "${MAGENTA}${_lxc_q} (Enter = ${BOLD}${_lxc_def}${RESET}${MAGENTA}): ${RESET}" _lxc_ans || [[ -n "$_lxc_ans" ]] || no_input
     else
-        read -r -p "${MAGENTA}${_lxc_q}: ${RESET}" _lxc_ans || true
+        read -r -p "${MAGENTA}${_lxc_q}: ${RESET}" _lxc_ans || [[ -n "$_lxc_ans" ]] || no_input
     fi
     _lxc_ans="${_lxc_ans#"${_lxc_ans%%[![:space:]]*}"}"   # trim leading spaces
     _lxc_ans="${_lxc_ans%"${_lxc_ans##*[![:space:]]}"}"   # trim trailing spaces
@@ -99,7 +100,7 @@ prompt() {
 # prompt_secret VAR "Question" — input is not echoed
 prompt_secret() {
     local _lxc_var="$1" _lxc_q="$2" _lxc_ans=""
-    read -r -s -p "${MAGENTA}${_lxc_q}: ${RESET}" _lxc_ans || true
+    read -r -s -p "${MAGENTA}${_lxc_q}: ${RESET}" _lxc_ans || [[ -n "$_lxc_ans" ]] || no_input
     printf '\n' >&2
     printf -v "$_lxc_var" '%s' "$_lxc_ans"
 }
@@ -387,13 +388,13 @@ validate_storage() {
 
 list_bridges() {
     local d
-    for d in /sys/class/net/*/bridge; do
+    for d in "${LXC_SYS_NET:-/sys/class/net}"/*/bridge; do
         if [[ -d "$d" ]]; then basename "$(dirname "$d")"; fi
     done
 }
 
 validate_bridge() {
-    if [[ -z "$1" || ! -e "/sys/class/net/$1" ]]; then
+    if [[ -z "$1" || ! -e "${LXC_SYS_NET:-/sys/class/net}/$1" ]]; then
         err "Network bridge '$1' does not exist (available: $(list_bridges | paste -sd' ' -))."
         return 1
     fi
@@ -688,7 +689,7 @@ choose() {
         fi
     done
     while true; do
-        read -r -p "${MAGENTA}Number (Enter = $_lxc_def): ${RESET}" _lxc_ans || _lxc_ans=""
+        read -r -p "${MAGENTA}Number (Enter = $_lxc_def): ${RESET}" _lxc_ans || [[ -n "$_lxc_ans" ]] || no_input
         _lxc_ans="${_lxc_ans//[[:space:]]/}"
         if [[ -z "$_lxc_ans" ]]; then _lxc_ans="$_lxc_def"; fi
         if [[ "$_lxc_ans" =~ ^[0-9]+$ ]] && (( 10#$_lxc_ans >= 1 && 10#$_lxc_ans <= ${#_lxc_items[@]} )); then break; fi
@@ -698,13 +699,12 @@ choose() {
 }
 
 # choose_multi VAR "Title" "DEFAULTS" ITEM... — several items: "1 3 5", "1,3", "2-4";
-# Enter = the pre-selected [x] items, 0 = none. The selection is shown and must be
-# confirmed (set MULTI_NO_CONFIRM=1 to skip). Result: sorted numbers separated by spaces.
+# Enter = the pre-selected [x] items, 0 = none. Result: sorted numbers separated by spaces.
 choose_multi() {
-    local _lxc_var="$1" _lxc_title="$2" _lxc_def="$3" _lxc_ans _lxc_tok _lxc_a _lxc_b _lxc_n _lxc_bad _lxc_mark _lxc_ok
+    local _lxc_var="$1" _lxc_title="$2" _lxc_def="$3" _lxc_ans _lxc_tok _lxc_a _lxc_b _lxc_n _lxc_bad _lxc_mark
     local _lxc_result=""
     shift 3
-    local -a _lxc_items=("$@") _lxc_names=()
+    local -a _lxc_items=("$@")
     local -A _lxc_sel=()
     while true; do
         printf '\n%s\n' "${BOLD}${_lxc_title}${RESET}"
@@ -715,7 +715,7 @@ choose_multi() {
             printf '  %s %s%2d)%s %s\n' "$_lxc_mark" "$YELLOW" "$_lxc_n" "$RESET" "${_lxc_items[_lxc_n - 1]}"
         done
         while true; do
-            read -r -p "${MAGENTA}Numbers separated by spaces, e.g. 1 3 (Enter = keep [x], 0 = none): ${RESET}" _lxc_ans || _lxc_ans=""
+            read -r -p "${MAGENTA}Numbers separated by spaces, e.g. 1 3 (Enter = keep [x], 0 = none): ${RESET}" _lxc_ans || [[ -n "$_lxc_ans" ]] || no_input
             if [[ -z "${_lxc_ans//[[:space:]]/}" ]]; then _lxc_ans="$_lxc_def"; fi
             _lxc_sel=()
             _lxc_bad=0
@@ -735,20 +735,7 @@ choose_multi() {
             err "Use numbers from 1 to ${#_lxc_items[@]} separated by spaces (ranges like 2-4 work too)."
         done
         _lxc_result="$(printf '%s\n' "${!_lxc_sel[@]}" | sort -n | paste -sd' ' -)"
-        if [[ "${MULTI_NO_CONFIRM:-0}" == 1 ]]; then break; fi
-
-        # Show what was picked and let the user confirm or pick again
-        _lxc_names=()
-        for _lxc_n in $_lxc_result; do _lxc_names+=("${_lxc_items[_lxc_n - 1]}"); done
-        printf '%s\n' "${GREEN}Selected:${RESET}"
-        if (( ${#_lxc_names[@]} == 0 )); then
-            printf '    %s\n' "nothing"
-        else
-            printf '    • %s\n' "${_lxc_names[@]}"
-        fi
-        HINT="" choose _lxc_ok "Is this right?" 1 "Yes, continue" "No, choose again"
-        if [[ "$_lxc_ok" == 1 ]]; then break; fi
-        _lxc_def="$_lxc_result"
+        break
     done
     printf -v "$_lxc_var" '%s' "$_lxc_result"
 }

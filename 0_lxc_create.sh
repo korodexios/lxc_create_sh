@@ -2,8 +2,8 @@
 # ===============================================================================
 # Proxmox LXC Creation Menu
 # Everything is chosen by number from lists (several at once like "1 3 5").
-# All choices are remembered in .lxc_defaults, so the next container is just:
-# Enter (CTID) → Enter (hostname) → Enter (create with saved settings).
+# A new container is shown as one overview: Enter creates it, a number changes
+# one line. All choices are remembered in .lxc_defaults.
 # The menu only collects settings; the work is done by the modular scripts.
 #
 # Usage: ./0_lxc_create.sh [--profile NAME] [--dry-run] [--help]
@@ -157,14 +157,14 @@ pick_ctid() {
     local next
     next="$(next_free_ctid || true)"
     while true; do
-        prompt CTID "Container ID" "$next"
+        prompt CTID "Container ID" "${CTID:-$next}"
         if validate_ctid_free "$CTID"; then break; fi
     done
 }
 
 pick_hostname() {
     while true; do
-        prompt CT_HOSTNAME "Hostname" "lxc-$CTID"
+        prompt CT_HOSTNAME "Hostname" "${CT_HOSTNAME:-lxc-$CTID}"
         if validate_hostname "$CT_HOSTNAME"; then break; fi
     done
 }
@@ -185,7 +185,7 @@ download_template_menu() {
         TEMPLATE="${avail[n - 1]}"
         return 0
     fi
-    pveam download "$storage" "${avail[n - 1]}"
+    pveam download "$storage" "${avail[n - 1]}" || { err "Template download failed."; return 1; }
     TEMPLATE="$storage:vztmpl/${avail[n - 1]}"
 }
 
@@ -235,16 +235,15 @@ pick_resources() {
     local -a cores=(1 2 4 8) mem=(512 2048 8192 32768) disk=(4 8 32 64)
     local -a names=("Small " "Medium" "Large " "AI/GPU")
     local -a labels=()
-    local n i def=2 max_cpu max_mem
+    local n i max_cpu max_mem
     max_cpu="$(host_cpus)"
     max_mem="$(host_mem_mb)"
     for i in "${!names[@]}"; do
         labels+=("${names[i]}  ${cores[i]} CPU, ${mem[i]} MB RAM, ${disk[i]} GB disk")
     done
-    labels+=("Last used  $CORES CPU, $MEMORY MB RAM, $ROOTFS_SIZE GB disk")
+    labels+=("Keep    $CORES CPU, $MEMORY MB RAM, $ROOTFS_SIZE GB disk")
     labels+=("Custom (type the values)")
-    if [[ "$HAVE_SAVED" == 1 ]]; then def=5; fi
-    HINT="CPU and RAM can be changed any time in Proxmox; the disk can only grow. NVIDIA + CUDA needs about 24 GB." choose n "Size" "$def" "${labels[@]}"
+    HINT="CPU and RAM can be changed any time in Proxmox; the disk can only grow. NVIDIA + CUDA needs about 24 GB." choose n "Size" 5 "${labels[@]}"
     if (( n <= 4 )); then
         CORES="${cores[n - 1]}"
         MEMORY="${mem[n - 1]}"
@@ -282,10 +281,11 @@ pick_bridge() {
 
 pick_network() {
     local n
-    HINT="DHCP = the router assigns the address. Static = always the same address." choose n "IP address" 1 "DHCP (automatic)" "Static IP (type it)"
+    HINT="DHCP = the router assigns the address. Static = always the same address." choose n "IP address" "$([[ "$NET_IP" == dhcp ]] && echo 1 || echo 2)" "DHCP (automatic)" "Static IP (type it)"
     if (( n == 1 )); then NET_IP=dhcp; NET_GW=""; return; fi
     while true; do
-        prompt NET_IP "IP address with prefix, e.g. 192.168.1.50/24"
+        [[ "$NET_IP" != dhcp ]] || NET_IP=""
+        prompt NET_IP "IP address with prefix, e.g. 192.168.1.50/24" "$NET_IP"
         if validate_ipv4_cidr "$NET_IP"; then break; fi
     done
     while true; do
@@ -312,7 +312,7 @@ pick_users() {
 
 pick_password() {
     local n pw again
-    HINT="Used for root and all users. Fine for a test LAN — change it for anything else." choose n "Password for root and the users" 1 "$DEFAULT_PASSWORD (the same for all test containers)" "Custom password (type it)"
+    HINT="Used for root and all users. Fine for a test LAN — change it for anything else." choose n "Password for root and the users" "$([[ "$PASSWORD" == "$DEFAULT_PASSWORD" ]] && echo 1 || echo 2)" "$DEFAULT_PASSWORD (the same for all test containers)" "Custom password (type it)"
     if (( n == 1 )); then PASSWORD="$DEFAULT_PASSWORD"; return; fi
     while true; do
         prompt_secret pw "Password"
@@ -329,25 +329,28 @@ pick_type() {
     if (( n == 1 )); then UNPRIVILEGED=1; else UNPRIVILEGED=0; fi
 }
 
-pick_ssh_key() {
-    local -a keys=() labels=("No SSH key")
-    local f n def=1 path
+# Public key files offered in the menu, one per line
+find_ssh_keys() {
+    local f
+    local -a found=()
     for f in "$SCRIPT_DIR"/*.pub /root/.ssh/*.pub /root/.ssh/authorized_keys "$SSH_KEY_FILE"; do
-        if [[ -n "$f" && -s "$f" ]] && [[ " ${keys[*]} " != *" $f "* ]] && validate_ssh_key_file "$f" 2>/dev/null; then
-            keys+=("$f")
-            labels+=("$f")
+        if [[ -n "$f" && -s "$f" ]] && [[ " ${found[*]} " != *" $f "* ]] && validate_ssh_key_file "$f" 2>/dev/null; then
+            found+=("$f")
+            printf '%s\n' "$f"
         fi
     done
-    labels+=("Other key file (type the path)")
-    # Default: the saved key (or none, if none was saved); first run: the first key found
-    if [[ -n "$SSH_KEY_FILE" ]]; then
-        def=$(( $(index_of "$SSH_KEY_FILE" 0 "${keys[@]}") + 1 ))
-    elif [[ "$HAVE_SAVED" == 0 && ${#keys[@]} -gt 0 ]]; then
-        def=2
-    fi
+}
+
+pick_ssh_key() {
+    local -a keys=() labels=("No SSH key")
+    local n def=1 path
+    mapfile -t keys < <(find_ssh_keys)
+    labels+=("${keys[@]}" "Other key file (type the path)")
+    if [[ -n "$SSH_KEY_FILE" ]]; then def=$(( $(index_of "$SSH_KEY_FILE" 0 "${keys[@]}") + 1 )); fi
     HINT="Lets you log in with ssh without a password. The key is copied to root and the users." choose n "SSH key for root and the users" "$def" "${labels[@]}"
     if (( n == 1 )); then
         SSH_KEY_FILE=""
+        HARDEN_SSH=0
     elif (( n == ${#labels[@]} )); then
         while true; do
             prompt path "Path to the public key file"
@@ -358,44 +361,46 @@ pick_ssh_key() {
     fi
 }
 
-# Checklist of extras; sets the OPT_* / feature flags
-pick_options() {
-    local -a keys=() labels=()
-    local defaults="" sel i more=0
-    add_opt() { # KEY LABEL
-        keys+=("$1")
-        labels+=("$2")
-        if [[ "$1" != MORE && "${!1}" == 1 ]]; then defaults+=" ${#keys[@]}"; fi
-    }
-    add_opt OPT_DOCKER "Docker"
-    add_opt OPT_PORTAINER "Portainer web UI (adds Docker)"
+# checklist "Title" KEY LABEL [KEY LABEL...] — sets each KEY variable to 1 or 0
+checklist() {
+    local __title="$1" __sel __i __defaults=""
+    local -a __keys=() __labels=()
+    shift
+    while (( $# )); do __keys+=("$1"); __labels+=("$2"); shift 2; done
+    for __i in "${!__keys[@]}"; do
+        if [[ "${!__keys[__i]}" == 1 ]]; then __defaults+=" $((__i + 1))"; fi
+    done
+    choose_multi __sel "$__title" "${__defaults# }" "${__labels[@]}"
+    for __i in "${!__keys[@]}"; do
+        if has_choice "$__sel" $((__i + 1)); then printf -v "${__keys[__i]}" 1; else printf -v "${__keys[__i]}" 0; fi
+    done
+}
+
+pick_software() {
+    local n
+    local -a items=(OPT_DOCKER "Docker" OPT_PORTAINER "Portainer web UI (adds Docker)")
     if nvidia_host_loaded; then
-        add_opt NVIDIA_ENABLED "NVIDIA GPU – driver like the host + CUDA (GPU works in Docker too)"
+        items+=(NVIDIA_ENABLED "NVIDIA GPU – driver like the host + CUDA (GPU works in Docker too)")
     else
         NVIDIA_ENABLED=0
     fi
-    add_opt ONBOOT "Start with the host"
-    add_opt UNATTENDED "Automatic security updates"
-    if [[ -c /dev/net/tun ]]; then add_opt TUN "TUN device (Tailscale, WireGuard, OpenVPN)"; else TUN=0; fi
-    if [[ -c /dev/dri/renderD128 ]]; then add_opt GPU "Intel/AMD GPU /dev/dri (Jellyfin, Plex)"; else GPU=0; fi
-    if [[ -n "$SSH_KEY_FILE" ]]; then add_opt HARDEN_SSH "SSH with key only (no password login)"; else HARDEN_SSH=0; fi
-    add_opt EXPIRE_PASSWORD "Force a password change at the first login"
-    add_opt FIREWALL "Proxmox firewall on the network card"
-    add_opt MORE "More: swap, VLAN, IPv6, DNS, tags, extra users, folders from the host"
-
-    HINT="Type every number you want, e.g. 1 3 4. [x] = chosen last time." choose_multi sel "What should the container get?" "${defaults# }" "${labels[@]}"
-    for i in "${!keys[@]}"; do
-        if [[ "${keys[i]}" == MORE ]]; then
-            if has_choice "$sel" $((i + 1)); then more=1; fi
-        elif has_choice "$sel" $((i + 1)); then
-            printf -v "${keys[i]}" 1
-        else
-            printf -v "${keys[i]}" 0
-        fi
-    done
+    HINT="Type every number you want, e.g. 1 3. [x] = chosen now." checklist "Software in the container" "${items[@]}"
     if [[ "$OPT_PORTAINER" == 1 ]]; then OPT_DOCKER=1; fi
-    if [[ "$NVIDIA_ENABLED" == 1 ]]; then pick_nvidia; else apply_ai_mount 0; fi
-    if [[ "$more" == 1 ]]; then pick_more; fi
+    if [[ "$NVIDIA_ENABLED" == 1 ]]; then
+        choose n "NVIDIA settings (driver $([[ "$NVIDIA_DRIVER" == auto ]] && echo 'like the host' || echo "$NVIDIA_DRIVER"), GPUs $NVIDIA_GPUS, CUDA $NVIDIA_CUDA)" 1 "Keep them" "Change"
+        if (( n == 2 )); then pick_nvidia; else apply_ai_mount "$NVIDIA_AI"; fi
+    else
+        apply_ai_mount 0
+    fi
+}
+
+pick_options() {
+    local -a items=(ONBOOT "Start with the host" UNATTENDED "Automatic security updates")
+    if [[ -c /dev/net/tun ]]; then items+=(TUN "TUN device (Tailscale, WireGuard, OpenVPN)"); else TUN=0; fi
+    if [[ -c /dev/dri/renderD128 ]]; then items+=(GPU "Intel/AMD GPU /dev/dri (Jellyfin, Plex)"); else GPU=0; fi
+    if [[ -n "$SSH_KEY_FILE" ]]; then items+=(HARDEN_SSH "SSH with key only (no password login)"); else HARDEN_SSH=0; fi
+    items+=(EXPIRE_PASSWORD "Force a password change at the first login" FIREWALL "Proxmox firewall on the network card")
+    HINT="Type every number you want, e.g. 1 3. [x] = chosen now." checklist "Options" "${items[@]}"
 }
 
 # Mount AI_CORE_PATH from the host at the same path when the AI folder is used
@@ -503,31 +508,45 @@ pick_nvidia() {
     apply_ai_mount "$NVIDIA_AI"
 }
 
-pick_more() {
-    local n sel i spec
-    local -a labels=() known=()
-
+pick_swap() {
+    local n
     HINT="Extra memory on disk when RAM runs out. 0 is fine for most containers." choose n "Swap" "$(index_of "$SWAP" 5 0 512 1024 2048)" "0 MB" "512 MB" "1024 MB" "2048 MB" "Other (type it)"
     case "$n" in 1) SWAP=0 ;; 2) SWAP=512 ;; 3) SWAP=1024 ;; 4) SWAP=2048 ;; 5) ask_number SWAP "Swap in MB" 0 1048576 ;; esac
+}
 
-    choose n "VLAN" 1 "No VLAN" "VLAN tag (type it)"
-    NET_VLAN=""
-    if (( n == 2 )); then
-        while true; do prompt NET_VLAN "VLAN tag 1-4094"; if validate_vlan "$NET_VLAN"; then break; fi; done
+pick_vlan() {
+    local n
+    choose n "VLAN" "$([[ -n "$NET_VLAN" ]] && echo 2 || echo 1)" "No VLAN" "VLAN tag (type it)"
+    if (( n == 1 )); then
+        NET_VLAN=""
+    else
+        while true; do prompt NET_VLAN "VLAN tag 1-4094" "$NET_VLAN"; if validate_vlan "$NET_VLAN"; then break; fi; done
     fi
+}
 
-    choose n "IPv6" 1 "None" "DHCPv6" "SLAAC (auto)" "Static (type it)"
+pick_ip6() {
+    local n
+    case "$NET_IP6" in "") n=1 ;; dhcp) n=2 ;; auto) n=3 ;; *) n=4 ;; esac
+    choose n "IPv6" "$n" "None" "DHCPv6" "SLAAC (auto)" "Static (type it)"
     case "$n" in
         1) NET_IP6="" ;; 2) NET_IP6=dhcp ;; 3) NET_IP6=auto ;;
         4) while true; do prompt NET_IP6 "IPv6 address/prefix"; if validate_net_ip6 "$NET_IP6"; then break; fi; done ;;
     esac
+}
 
-    choose n "DNS" 1 "Same as the host" "Custom servers (type them)"
-    NET_DNS=""
-    if (( n == 2 )); then
-        while true; do prompt NET_DNS "DNS servers separated by spaces"; if validate_dns_list "$NET_DNS"; then break; fi; done
+pick_dns() {
+    local n
+    choose n "DNS" "$([[ -n "$NET_DNS" ]] && echo 2 || echo 1)" "Same as the host" "Custom servers (type them)"
+    if (( n == 1 )); then
+        NET_DNS=""
+    else
+        while true; do prompt NET_DNS "DNS servers separated by spaces" "$NET_DNS"; if validate_dns_list "$NET_DNS"; then break; fi; done
     fi
+}
 
+pick_tags() {
+    local n
+    local -a labels=()
     labels=("No tags")
     if [[ -n "$TAGS" ]]; then labels+=("Saved: $TAGS"); fi
     labels+=("Type tags")
@@ -537,7 +556,11 @@ pick_more() {
     elif (( n == ${#labels[@]} )); then
         while true; do prompt TAGS "Tags separated by ;"; if validate_tags "$TAGS"; then break; fi; done
     fi
+}
 
+pick_extra_users() {
+    local n
+    local -a labels=()
     labels=("None")
     if [[ -n "$EXTRA_USERS" ]]; then labels+=("Saved: $EXTRA_USERS"); fi
     labels+=("Type users (comma separated)")
@@ -548,6 +571,11 @@ pick_more() {
         while true; do prompt EXTRA_USERS "Users, e.g. anna,petr"; if validate_user_list "$EXTRA_USERS"; then break; fi; done
         EXTRA_USERS="${EXTRA_USERS//[[:space:]]/}"
     fi
+}
+
+pick_folders() {
+    local sel i spec
+    local -a labels=() known=()
 
     # Folders from the host: every mount ever used is offered again
     IFS=',' read -ra known <<< "$KNOWN_MOUNTS"
@@ -571,6 +599,38 @@ pick_more() {
         list_add MOUNTS "$spec"
         list_add KNOWN_MOUNTS "$spec"
     fi
+}
+
+# Rarely changed settings: a second overview, Enter goes back
+pick_advanced() {
+    local n
+    while true; do
+        echo ""
+        header "Advanced"
+        row 1 "Type" "$([[ "$UNPRIVILEGED" == 1 ]] && echo unprivileged || echo "${RED}PRIVILEGED${RESET}")"
+        row 2 "Options" "$(options_text)"
+        row 3 "Swap" "$SWAP MB"
+        row 4 "VLAN" "${NET_VLAN:-none}"
+        row 5 "IPv6" "${NET_IP6:-none}"
+        row 6 "DNS" "${NET_DNS:-same as the host}"
+        row 7 "Tags" "${TAGS:-none}"
+        row 8 "Extra users" "${EXTRA_USERS:-none}"
+        row 9 "Folders" "$(if [[ -n "$MOUNTS" ]]; then echo "${MOUNTS//,/  }"; else echo none; fi)"
+        ask_line n "Enter = back, 1-9 = change"
+        case "$n" in
+            "") return 0 ;;
+            1) pick_type ;;
+            2) pick_options ;;
+            3) pick_swap ;;
+            4) pick_vlan ;;
+            5) pick_ip6 ;;
+            6) pick_dns ;;
+            7) pick_tags ;;
+            8) pick_extra_users ;;
+            9) pick_folders ;;
+            *) err "Type a number 1-9, or just Enter to go back." ;;
+        esac
+    done
 }
 
 # Drop saved values that do not fit this host any more (quietly)
@@ -606,34 +666,73 @@ sanitize_saved() {
     [[ -n "$ROOTFS_STORAGE" && -n "$BRIDGE" ]]
 }
 
-print_summary() {
-    local extras=()
-    if [[ "$ONBOOT" == 1 ]]; then extras+=("autostart"); fi
-    if [[ "$UNATTENDED" == 1 ]]; then extras+=("auto-updates"); fi
-    if [[ "$TUN" == 1 ]]; then extras+=("TUN"); fi
-    if [[ "$GPU" == 1 ]]; then extras+=("iGPU"); fi
-    if [[ "$HARDEN_SSH" == 1 ]]; then extras+=("SSH key only"); fi
-    if [[ "$EXPIRE_PASSWORD" == 1 ]]; then extras+=("password change at 1st login"); fi
-    if [[ "$FIREWALL" == 1 ]]; then extras+=("firewall"); fi
+row() { printf '  %s%d)%s %-12s %s\n' "$YELLOW" "$1" "$RESET" "$2" "$3"; }
+
+# ask_line VAR "Question" — one typed line without spaces, may be empty
+ask_line() {
+    local _lxc_ans=""
+    read -r -p "${MAGENTA}$2: ${RESET}" _lxc_ans || [[ -n "$_lxc_ans" ]] || no_input
+    printf -v "$1" '%s' "${_lxc_ans//[[:space:]]/}"
+}
+
+options_text() {
+    local -a e=()
+    local joined
+    if [[ "$ONBOOT" == 1 ]]; then e+=("autostart"); fi
+    if [[ "$UNATTENDED" == 1 ]]; then e+=("auto-updates"); fi
+    if [[ "$TUN" == 1 ]]; then e+=("TUN"); fi
+    if [[ "$GPU" == 1 ]]; then e+=("iGPU"); fi
+    if [[ "$HARDEN_SSH" == 1 ]]; then e+=("SSH key only"); fi
+    if [[ "$EXPIRE_PASSWORD" == 1 ]]; then e+=("password change at 1st login"); fi
+    if [[ "$FIREWALL" == 1 ]]; then e+=("firewall"); fi
+    if (( ${#e[@]} == 0 )); then echo none; return; fi
+    joined="$(IFS=,; echo "${e[*]}")"
+    echo "${joined//,/, }"
+}
+
+# Type, options, swap and tags in one line — only what differs from "nothing"
+advanced_text() {
+    local s o
+    if [[ "$UNPRIVILEGED" == 1 ]]; then s="unprivileged"; else s="${RED}PRIVILEGED${RESET}"; fi
+    o="$(options_text)"
+    if [[ "$o" != none ]]; then s+=", $o"; fi
+    if [[ "$SWAP" != 0 ]]; then s+=", swap $SWAP MB"; fi
+    if [[ -n "$TAGS" ]]; then s+=", tags $TAGS"; fi
+    echo "$s"
+}
+
+template_text() {
+    local t="$TEMPLATE"
+    if [[ -z "$t" ]]; then t="$(resolve_template debian- || true)"; fi
+    if [[ -n "$t" ]]; then template_name "$t"; else echo "none downloaded yet — choose 2"; fi
+}
+
+software_text() {
+    local s="none"
+    if [[ "$OPT_DOCKER" == 1 ]]; then s="Docker"; fi
+    if [[ "$OPT_PORTAINER" == 1 ]]; then s="Docker + Portainer"; fi
+    if [[ "$NVIDIA_ENABLED" == 1 ]]; then
+        if [[ "$s" == none ]]; then s=""; else s+=" + "; fi
+        s+="NVIDIA (driver $([[ "$NVIDIA_DRIVER" == auto ]] && nvidia_host_driver || echo "$NVIDIA_DRIVER"), CUDA $NVIDIA_CUDA)"
+    fi
+    echo "$s"
+}
+
+print_overview() {
     echo ""
     separator
     header "Container $CTID ($CT_HOSTNAME)"
-    echo "Template   : $(if [[ -n "$TEMPLATE" ]]; then template_name "$TEMPLATE"; else echo 'newest local Debian'; fi)"
-    echo "Size       : $CORES CPU, $MEMORY MB RAM, $ROOTFS_SIZE GB on $ROOTFS_STORAGE, swap $SWAP MB"
-    echo "Network    : $BRIDGE, $([[ "$NET_IP" == dhcp ]] && echo DHCP || echo "$NET_IP via $NET_GW")${NET_VLAN:+, VLAN $NET_VLAN}${NET_IP6:+, IPv6 $NET_IP6}${NET_DNS:+, DNS $NET_DNS}"
-    echo "Type       : $([[ "$UNPRIVILEGED" == 1 ]] && echo unprivileged || echo "${RED}PRIVILEGED${RESET}")"
-    echo "Users      : root${CT_USER:+, $CT_USER}${EXTRA_USERS:+, $EXTRA_USERS}  |  password: $([[ "$PASSWORD" == "$DEFAULT_PASSWORD" ]] && echo "$DEFAULT_PASSWORD" || echo custom)"
-    echo "SSH key    : ${SSH_KEY_FILE:-none}"
-    local install="-"
-    if [[ "$OPT_DOCKER" == 1 ]]; then install="Docker"; fi
-    if [[ "$OPT_PORTAINER" == 1 ]]; then install="Docker + Portainer"; fi
-    echo "Install    : $install"
-    if [[ "$NVIDIA_ENABLED" == 1 ]]; then
-        echo "NVIDIA     : driver $([[ "$NVIDIA_DRIVER" == auto ]] && echo "$(nvidia_host_driver) (host)" || echo "$NVIDIA_DRIVER"), GPUs $NVIDIA_GPUS, CUDA $NVIDIA_CUDA$([[ "$NVIDIA_DEV_PACKAGES" == 1 ]] && echo ', dev packages')$([[ "$NVIDIA_UV" == 1 ]] && echo ', uv')$([[ "$OPT_DOCKER" == 1 ]] && echo ', GPU in Docker')"
-        if [[ -n "$AI_CORE" ]]; then echo "AI folder  : $AI_CORE"; fi
-    fi
-    if [[ -n "$MOUNTS" ]]; then echo "Folders    : ${MOUNTS//,/  }"; fi
-    if (( ${#extras[@]} > 0 )); then local joined; joined="$(IFS=,; echo "${extras[*]}")"; echo "Extras     : ${joined//,/, }"; fi
+    row 1 "ID / name" "$CTID, $CT_HOSTNAME"
+    row 2 "System" "$(template_text)"
+    row 3 "Size" "$CORES CPU, $MEMORY MB RAM, $ROOTFS_SIZE GB disk on $ROOTFS_STORAGE"
+    row 4 "Network" "$BRIDGE, $([[ "$NET_IP" == dhcp ]] && echo DHCP || echo "$NET_IP via $NET_GW")${NET_VLAN:+, VLAN $NET_VLAN}${NET_IP6:+, IPv6 $NET_IP6}${NET_DNS:+, DNS $NET_DNS}"
+    row 5 "Users" "root${CT_USER:+, $CT_USER}${EXTRA_USERS:+, $EXTRA_USERS}"
+    row 6 "Password" "$([[ "$PASSWORD" == "$DEFAULT_PASSWORD" ]] && echo "$DEFAULT_PASSWORD (test password)" || echo custom)"
+    row 7 "SSH key" "${SSH_KEY_FILE:-none}"
+    row 8 "Software" "$(software_text)"
+    row 9 "Advanced" "$(advanced_text)"
+    if [[ -n "$MOUNTS" ]]; then printf '     %-12s %s\n' "Folders" "${MOUNTS//,/  }"; fi
+    if [[ "$NVIDIA_ENABLED" == 1 && -n "$AI_CORE" ]]; then printf '     %-12s %s\n' "AI folder" "$AI_CORE"; fi
     separator
 }
 
@@ -657,46 +756,50 @@ check_disk_size() {
     esac
 }
 
-edit_all() {
-    pick_template
-    pick_storage
-    pick_resources
-    pick_bridge
-    pick_network
-    pick_users
-    pick_password
-    pick_type
-    pick_ssh_key
-    pick_options
-}
-
 # ===============================================================================
 # Flows
 # ===============================================================================
 
 create_flow() {
-    local action=2 m
+    local n m
     local -a args=() mounts=()
 
-    echo ""
-    header "New container"
-    pick_ctid
-    pick_hostname
+    CTID="" CT_HOSTNAME=""
+    CTID="$(next_free_ctid || true)"
+    CT_HOSTNAME="lxc-$CTID"
     PASSWORD="$DEFAULT_PASSWORD"
     NET_IP=dhcp NET_GW="" NET_IP6="" NET_VLAN="" NET_DNS=""
+    sanitize_saved || { err "No storage for container disks or no network bridge on this host."; return 1; }
+    # First run: offer the first SSH key found
+    if [[ "$HAVE_SAVED" == 0 && -z "$SSH_KEY_FILE" ]]; then SSH_KEY_FILE="$(find_ssh_keys | head -1)"; fi
 
-    if [[ "$HAVE_SAVED" == 1 ]] && sanitize_saved; then
-        check_disk_size
-        print_summary
-        choose action "Saved settings" 1 "Create the container" "Change settings" "Cancel"
-    fi
-    while [[ "$action" == 2 ]]; do
-        edit_all
-        check_disk_size
-        print_summary
-        choose action "Ready" 1 "Create the container" "Change settings again" "Cancel"
+    while true; do
+        print_overview
+        ask_line n "Enter = create, 1-9 = change, q = cancel"
+        case "$n" in
+            "") validate_ctid_free "$CTID" || continue
+                if [[ -z "$TEMPLATE" ]] && ! resolve_template debian- >/dev/null; then
+                    pick_template || true
+                    continue
+                fi
+                check_disk_size
+                break ;;
+            q|Q) warn "Cancelled, nothing was created."; return 0 ;;
+            1) local old="$CTID"
+               pick_ctid
+               if [[ "$CT_HOSTNAME" == "lxc-$old" ]]; then CT_HOSTNAME="lxc-$CTID"; fi
+               pick_hostname ;;
+            2) pick_template || true ;;
+            3) pick_storage; pick_resources ;;
+            4) pick_bridge; pick_network ;;
+            5) pick_users ;;
+            6) pick_password ;;
+            7) pick_ssh_key ;;
+            8) pick_software ;;
+            9) pick_advanced ;;
+            *) err "Type a number 1-9, q, or just Enter to create." ;;
+        esac
     done
-    if [[ "$action" == 3 ]]; then warn "Cancelled, nothing was created."; return 0; fi
 
     save_defaults
     HAVE_SAVED=1
@@ -772,11 +875,8 @@ addons_flow() {
         keys+=(nvidia)
         labels+=("NVIDIA GPU$(ct_has_tag "$CTID" nvidia && echo '  (installed — update driver/CUDA)')")
     fi
-    while true; do
-        choose_multi sel "What to add to container $CTID ($(ct_hostname "$CTID"))?" "" "${labels[@]}"
-        if [[ -n "$sel" ]]; then break; fi
-        err "Choose at least one item."
-    done
+    choose_multi sel "What to add to container $CTID ($(ct_hostname "$CTID"))? (Enter = nothing, go back)" "" "${labels[@]}"
+    [[ -n "$sel" ]] || return 0
 
     if has_choice "$sel" 3; then
         NVIDIA_ENABLED=1
@@ -786,9 +886,9 @@ addons_flow() {
     if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] Would install: $sel into $CTID"; return 0; fi
 
     # The AI folder must be mounted in the container
-    if has_choice "$sel" 3 && [[ -n "$AI_CORE" && -d "$AI_CORE" ]] && ! pct config "$CTID" | grep -qE "^mp[0-9]+: .*mp=$AI_CORE(,|$)"; then
+    if has_choice "$sel" 3 && [[ -n "$AI_CORE" && -d "$AI_CORE" ]] && ! grep -qE "^mp[0-9]+: .*mp=$AI_CORE(,|$)" <<< "$(pct config "$CTID")"; then
         mp="$(ct_next_index "$CTID" mp)"
-        pct set "$CTID" "--mp$mp" "$AI_CORE,mp=$AI_CORE"
+        pct set "$CTID" "--mp$mp" "$AI_CORE,mp=$AI_CORE" || return 1
         ok "Host $AI_CORE mounted at $AI_CORE (active after the next restart)"
     fi
 
@@ -803,7 +903,7 @@ addons_flow() {
         bash "$SCRIPT_DIR/lxc_install_nvidia.sh" --yes --no-save "$CTID" || rc=$?
         if [[ "$rc" == 0 && -n "$AI_CORE" ]] && ! ct_exec "$CTID" mountpoint -q "$AI_CORE"; then
             choose n "$AI_CORE is not mounted yet in the container" 1 "Restart the container now" "Later"
-            if (( n == 1 )); then pct reboot "$CTID"; fi
+            if (( n == 1 )); then pct reboot "$CTID" || return 1; fi
         fi
     fi
     return "$rc"
@@ -826,7 +926,7 @@ update_flow() {
 destroy_flow() {
     local ids
     local -a list=()
-    HINT="Running containers are stopped first. Bind-mounted host folders are not touched." MULTI_NO_CONFIRM=1 \
+    HINT="Running containers are stopped first. Bind-mounted host folders are not touched." \
         pick_containers ids 1 "Containers to delete (several at once: 1 3 5 or 2-10)" || return 0
     [[ -n "$ids" ]] || { warn "Nothing chosen."; return 0; }
     read -ra list <<< "$ids"

@@ -5,8 +5,8 @@ Bash scripts to quickly and safely create Linux Containers (LXC) on **Proxmox VE
 ## ✨ Key Features
 
 *   **✅ Validated before anything is created:** CTID (free cluster-wide, VMs included), hostname, users, numbers, storage, bridge, IP/VLAN/DNS, SSH key and template are all checked first. If setup fails afterwards, the unfinished container is removed automatically (or kept with `--keep-on-error`).
-*   **🔢 Numbers only:** Every question is a numbered list — type a number, or several at once (`1 3 5`, `2-4`), Enter takes the default. Text is asked only for values that must be typed (hostname, static IP, custom paths).
-*   **⚡ Quick mode for test labs:** Every answer is remembered in `.lxc_defaults` — including the shared AI folder, host folders, SSH key and GPU settings. Next time: Enter (next free CTID), Enter (hostname `lxc-<CTID>`), Enter (create with saved settings) — done. Profiles in `profiles/` (`--profile docker`).
+*   **🧾 One overview:** A new container is shown on one screen with sensible defaults. **Enter** creates it, a number changes that one line, `q` cancels. Text is typed only where needed (hostname, static IP, paths).
+*   **⚡ Quick mode for test labs:** Every choice is remembered in `.lxc_defaults` — including the shared AI folder, host folders, SSH key and GPU settings. Next time: Enter (new container), Enter (create). Profiles in `profiles/` (`--profile docker`).
 *   **👤 Optional users:** By default only `root`. Primary and extra users get `sudo` and the SSH key.
 *   **🔑 One test password:** Every container gets `123456` for root and all users (Enter in the menu), so dozens of local test containers share one password. Change it before real use — or let the script force a change at first login (`--expire-password`). Another password only via `LXC_PASS`/`--password-file`, never on a command line. Optional key-only SSH (`--harden-ssh`) and unattended security upgrades.
 *   **🌐 Networking:** DHCP or static IPv4 with gateway, IPv6, VLAN tag, custom DNS, Proxmox firewall.
@@ -20,11 +20,37 @@ Bash scripts to quickly and safely create Linux Containers (LXC) on **Proxmox VE
 
 ## 🚀 Getting Started
 
+On the Proxmox host, as root:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/korodexios/lxc_create_sh/main/install.sh)"
+```
+
+It installs to `/root/lxc_create_sh` and offers to start the menu. Run the same command to update; saved settings and your edited profiles are kept. Later start: `/root/lxc_create_sh/0_lxc_create.sh`.
+
+Or with git:
+
 ```bash
 git clone https://github.com/korodexios/lxc_create_sh.git
 cd lxc_create_sh
-chmod +x *.sh
 ./0_lxc_create.sh
+```
+
+What a new container looks like before it is created:
+
+```
+=== Container 105 (lxc-105) ===
+  1) ID / name    105, lxc-105
+  2) System       debian-13-standard_13.1-1_amd64
+  3) Size         2 CPU, 2048 MB RAM, 8 GB disk on local-lvm
+  4) Network      vmbr0, DHCP
+  5) Users        root
+  6) Password     123456 (test password)
+  7) SSH key      none
+  8) Software     none
+  9) Advanced     unprivileged
+
+Enter = create, 1-9 = change, q = cancel:
 ```
 
 Optional: put your SSH public key (`id_ed25519.pub` or `id_rsa.pub`) next to the scripts — the menu offers it, `.gitignore` keeps it out of git.
@@ -45,6 +71,8 @@ Optional: put your SSH public key (`id_ed25519.pub` or `id_rsa.pub`) next to the
 | `all-lxc-update.sh` | Updates all containers with snapshot rotation and a summary. |
 | `lxc_destroy.sh` | Deletes one or more containers (confirm by typing their count); skips protected containers. |
 | `lxc_module_validation.sh` | Validation helpers (compatibility wrapper around `lib/common.sh`). |
+| `install.sh` | One-command install / update on the host. |
+| `tests/menu_test.sh` | Menu tests on a fake Proxmox (nothing is created). |
 | `lib/common.sh` | Shared library: output, prompts, validation, container helpers. |
 | `lib/ct/*.sh` | Scripts copied into and executed inside the container. |
 
