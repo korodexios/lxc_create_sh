@@ -10,6 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Syntax check
-        run: for f in *.sh lib/*.sh lib/ct/*.sh; do bash -n "$f"; done
+        run: for f in *.sh lib/*.sh lib/ct/*.sh apps/*.sh; do bash -n "$f"; done
       - name: ShellCheck
-        run: shellcheck -x -e SC1091 *.sh lib/*.sh lib/ct/*.sh
+        run: shellcheck -x -e SC1091 *.sh lib/*.sh lib/ct/*.sh apps/*.sh
