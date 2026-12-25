@@ -13,6 +13,7 @@ Bash scripts to quickly and safely create Linux Containers (LXC) on **Proxmox VE
 *   **🧩 Extras:** Host timezone (`--timezone host`), autostart, tags, bind mounts, `/dev/net/tun` (Tailscale/WireGuard) and `/dev/dri` (GPU transcoding) passthrough, missing templates are downloaded.
 *   **🎮 NVIDIA GPU:** Passes one or more GPUs through, installs the user-space driver in the **same version as the host** (detected automatically, or pinned), the newest **CUDA toolkit the host driver supports**, dev packages incl. NCCL, **GPU inside Docker automatically** (whenever the container has Docker — no matter whether Docker or the GPU was installed first), central AI paths (`AI_CORE` → `HF_HOME`, `TORCH_HOME`, `OLLAMA_MODELS` …) and `uv` + `huggingface_hub`. The driver installer is cached on the host and all choices are saved.
 *   **🐳 Docker & Portainer:** Checks/sets `nesting`/`keyctl`, official Docker repo, log rotation, idempotent re-runs, Portainer `lts` in `/opt/portainer` with `--update`.
+*   **📦 Apps:** Claude Code, Git + GitHub CLI and uv, ticked under "Software". One app = one short script in `apps/`; add your own file and it appears in the menu.
 *   **🔄 Updates:** `all-lxc-update.sh` updates Debian/Ubuntu/Alpine containers, snapshot rotation, skips templates/locked/`noupdate`-tagged containers, optional Docker Compose updates, summary + ntfy/e-mail notification.
 *   **🧪 Dry run & logs:** `--dry-run` everywhere; logs in `/var/log/lxc-scripts/`.
 
@@ -67,6 +68,7 @@ Optional: put your SSH public key (`id_ed25519.pub` or `id_rsa.pub`) next to the
 | `lxc_create_base.sh` | Creates and configures a Debian/Ubuntu container. Fully scriptable with options (`--help`). |
 | `lxc_install_docker.sh` | Installs Docker Engine + Compose in an existing container. |
 | `lxc_install_portainer.sh` | Installs or updates (`--update`) Portainer CE, data in `/opt/portainer`. |
+| `lxc_install_app.sh` | Installs apps from `apps/` into an existing container (`--list`). |
 | `lxc_install_nvidia.sh` | NVIDIA GPU passthrough + matching driver, CUDA, dev packages, Docker GPU, AI paths, uv. Re-run after a host driver update. |
 | `all-lxc-update.sh` | Updates all containers with snapshot rotation and a summary. |
 | `lxc_destroy.sh` | Deletes one or more containers (confirm by typing their count); skips protected containers. |
@@ -111,6 +113,19 @@ All menu options exist as flags of `lxc_create_base.sh` (run `./lxc_create_base.
 * After updating the driver on the host, run `./lxc_install_nvidia.sh <CTID>` again for every GPU container.
 
 Environment variables `LXC_ROOTFS_STORAGE`, `LXC_ROOTFS_SIZE`, `LXC_CORES`, `LXC_MEMORY`, `LXC_SWAP`, `LXC_BRIDGE`, `LXC_IP`, `LXC_GW`, `LXC_IP6`, `LXC_VLAN`, `LXC_DNS`, `LXC_USER`, `LXC_EXTRA_USERS`, `LXC_PASS`, `LXC_SSH_KEY`, `LXC_TAGS`, `LXC_ONBOOT`, `LXC_TUN`, `LXC_GPU`, `LXC_MOUNTS`, … are still supported; options override them.
+
+### Your own app
+
+Create `apps/<name>.sh` (lower case, digits, `-`). The `# name:` line is the menu text; the script runs inside the container as root and gets the primary user as its argument:
+
+```bash
+#!/usr/bin/env bash
+# name: htop
+set -euo pipefail
+apt-get -y -q update && apt-get -y -q install htop
+```
+
+Apps are not signed in or configured: no keys or tokens are copied into the container.
 
 ---
 

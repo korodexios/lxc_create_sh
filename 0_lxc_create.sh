@@ -54,7 +54,7 @@ done
 
 DEFAULT_KEYS=(TEMPLATE ROOTFS_STORAGE ROOTFS_SIZE CORES MEMORY SWAP BRIDGE CT_USER EXTRA_USERS UNPRIVILEGED
               SSH_KEY_FILE OPT_DOCKER OPT_PORTAINER NVIDIA_ENABLED ONBOOT UNATTENDED TUN GPU HARDEN_SSH
-              EXPIRE_PASSWORD FIREWALL TAGS MOUNTS KNOWN_MOUNTS AI_CORE_PATH NVIDIA_AI)
+              EXPIRE_PASSWORD FIREWALL TAGS MOUNTS KNOWN_MOUNTS AI_CORE_PATH NVIDIA_AI APPS)
 NVIDIA_KEYS=(NVIDIA_DRIVER NVIDIA_GPUS NVIDIA_CUDA NVIDIA_DEV_PACKAGES NVIDIA_DOCKER NVIDIA_UV NVIDIA_PYTHON AI_CORE)
 LEGACY_KEYS=(SAVED_ROOTFS_STORAGE SAVED_ROOTFS_SIZE SAVED_CORES SAVED_MEMORY SAVED_USER SAVED_EXTRA_USERS SAVED_BRIDGE)
 
@@ -84,6 +84,7 @@ MOUNTS=""
 KNOWN_MOUNTS=""
 AI_CORE_PATH=/mnt/ai_core
 NVIDIA_AI=0
+APPS=""
 NVIDIA_DRIVER=auto
 NVIDIA_GPUS=all
 NVIDIA_CUDA=auto
@@ -363,12 +364,13 @@ pick_ssh_key() {
 
 # checklist "Title" KEY LABEL [KEY LABEL...] — sets each KEY variable to 1 or 0
 checklist() {
-    local __title="$1" __sel __i __defaults=""
+    local __title="$1" __sel __i __ref __defaults=""
     local -a __keys=() __labels=()
     shift
     while (( $# )); do __keys+=("$1"); __labels+=("$2"); shift 2; done
     for __i in "${!__keys[@]}"; do
-        if [[ "${!__keys[__i]}" == 1 ]]; then __defaults+=" $((__i + 1))"; fi
+        __ref="${__keys[__i]}"
+        if [[ "${!__ref}" == 1 ]]; then __defaults+=" $((__i + 1))"; fi
     done
     choose_multi __sel "$__title" "${__defaults# }" "${__labels[@]}"
     for __i in "${!__keys[@]}"; do
@@ -377,14 +379,26 @@ checklist() {
 }
 
 pick_software() {
-    local n
+    local n app i
+    local -a apps=() app_on=()
     local -a items=(OPT_DOCKER "Docker" OPT_PORTAINER "Portainer web UI (adds Docker)")
     if nvidia_host_loaded; then
         items+=(NVIDIA_ENABLED "NVIDIA GPU – driver like the host + CUDA (GPU works in Docker too)")
     else
         NVIDIA_ENABLED=0
     fi
+    mapfile -t apps < <(list_apps)
+    for i in "${!apps[@]}"; do
+        app_on[i]=0
+        if [[ ",$APPS," == *",${apps[i]},"* ]]; then app_on[i]=1; fi
+        items+=("app_on[$i]" "$(app_label "${apps[i]}")")
+    done
     HINT="Type every number you want, e.g. 1 3. [x] = chosen now." checklist "Software in the container" "${items[@]}"
+    APPS=""
+    for i in "${!apps[@]}"; do
+        app="${apps[i]}"
+        if [[ "${app_on[i]}" == 1 ]]; then list_add APPS "$app"; fi
+    done
     if [[ "$OPT_PORTAINER" == 1 ]]; then OPT_DOCKER=1; fi
     if [[ "$NVIDIA_ENABLED" == 1 ]]; then
         choose n "NVIDIA settings (driver $([[ "$NVIDIA_DRIVER" == auto ]] && echo 'like the host' || echo "$NVIDIA_DRIVER"), GPUs $NVIDIA_GPUS, CUDA $NVIDIA_CUDA)" 1 "Keep them" "Change"
@@ -659,6 +673,11 @@ sanitize_saved() {
         if [[ -n "$m" ]] && validate_mount_spec "$m" 2>/dev/null; then keep="${keep:+$keep,}$m"; fi
     done
     MOUNTS="$keep"
+    keep=""
+    for m in ${APPS//,/ }; do
+        if validate_app "$m" 2>/dev/null; then list_add keep "$m"; fi
+    done
+    APPS="$keep"
     if (( CORES > $(host_cpus) )); then CORES="$(host_cpus)"; fi
     if (( MEMORY > $(host_mem_mb) )); then MEMORY="$(host_mem_mb)"; fi
     validate_storage "$ROOTFS_STORAGE" 2>/dev/null || ROOTFS_STORAGE="$(list_storages rootdir | head -1 | cut -f1)"
@@ -715,6 +734,11 @@ software_text() {
         if [[ "$s" == none ]]; then s=""; else s+=" + "; fi
         s+="NVIDIA (driver $([[ "$NVIDIA_DRIVER" == auto ]] && nvidia_host_driver || echo "$NVIDIA_DRIVER"), CUDA $NVIDIA_CUDA)"
     fi
+    local app
+    for app in ${APPS//,/ }; do
+        if [[ "$s" == none ]]; then s=""; else s+=" + "; fi
+        s+="$(app_label "$app")"
+    done
     echo "$s"
 }
 
@@ -834,6 +858,7 @@ create_flow() {
         if [[ "$NVIDIA_UV" == 1 ]]; then args+=(--uv); else args+=(--no-uv); fi
         if [[ "$NVIDIA_DEV_PACKAGES" == 1 ]]; then args+=(--dev-packages); else args+=(--no-dev-packages); fi
     fi
+    for m in ${APPS//,/ }; do args+=(--app "$m"); done
     if [[ "$DRY_RUN" == 1 ]]; then args+=(--dry-run); fi
 
     echo ""
@@ -863,7 +888,8 @@ pick_containers() {
 
 addons_flow() {
     local sel has_docker=0 has_portainer=0 mp rc=0 n
-    local -a keys=() labels=() pargs=()
+    local -a keys=() labels=() pargs=() apps=()
+    local app i
     pick_containers CTID 0 "Container" || return 0
     if ct_has_tag "$CTID" docker; then has_docker=1; fi
     if ct_has_tag "$CTID" portainer; then has_portainer=1; fi
@@ -875,10 +901,22 @@ addons_flow() {
         keys+=(nvidia)
         labels+=("NVIDIA GPU$(ct_has_tag "$CTID" nvidia && echo '  (installed — update driver/CUDA)')")
     fi
+    for app in $(list_apps); do
+        keys+=("app:$app")
+        labels+=("$(app_label "$app")")
+    done
     choose_multi sel "What to add to container $CTID ($(ct_hostname "$CTID"))? (Enter = nothing, go back)" "" "${labels[@]}"
     [[ -n "$sel" ]] || return 0
 
-    if has_choice "$sel" 3; then
+    local nvidia=0
+    for i in $sel; do
+        case "${keys[i - 1]}" in
+            nvidia) nvidia=1 ;;
+            app:*) apps+=("${keys[i - 1]#app:}") ;;
+        esac
+    done
+
+    if (( nvidia )); then
         NVIDIA_ENABLED=1
         pick_nvidia
         save_defaults
@@ -886,7 +924,7 @@ addons_flow() {
     if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] Would install: $sel into $CTID"; return 0; fi
 
     # The AI folder must be mounted in the container
-    if has_choice "$sel" 3 && [[ -n "$AI_CORE" && -d "$AI_CORE" ]] && ! grep -qE "^mp[0-9]+: .*mp=$AI_CORE(,|$)" <<< "$(pct config "$CTID")"; then
+    if (( nvidia )) && [[ -n "$AI_CORE" && -d "$AI_CORE" ]] && ! grep -qE "^mp[0-9]+: .*mp=$AI_CORE(,|$)" <<< "$(pct config "$CTID")"; then
         mp="$(ct_next_index "$CTID" mp)"
         pct set "$CTID" "--mp$mp" "$AI_CORE,mp=$AI_CORE" || return 1
         ok "Host $AI_CORE mounted at $AI_CORE (active after the next restart)"
@@ -899,12 +937,15 @@ addons_flow() {
         if [[ "$has_portainer" == 1 ]]; then pargs=(--update); fi
         bash "$SCRIPT_DIR/lxc_install_portainer.sh" --yes "${pargs[@]}" "$CTID" || rc=$?
     fi
-    if [[ "$rc" == 0 ]] && has_choice "$sel" 3; then
+    if [[ "$rc" == 0 ]] && (( nvidia )); then
         bash "$SCRIPT_DIR/lxc_install_nvidia.sh" --yes --no-save "$CTID" || rc=$?
         if [[ "$rc" == 0 && -n "$AI_CORE" ]] && ! ct_exec "$CTID" mountpoint -q "$AI_CORE"; then
             choose n "$AI_CORE is not mounted yet in the container" 1 "Restart the container now" "Later"
             if (( n == 1 )); then pct reboot "$CTID" || return 1; fi
         fi
+    fi
+    if [[ "$rc" == 0 ]] && (( ${#apps[@]} )); then
+        bash "$SCRIPT_DIR/lxc_install_app.sh" "$CTID" "${apps[@]}" || rc=$?
     fi
     return "$rc"
 }
@@ -972,7 +1013,7 @@ CHOICE=1
 while true; do
     choose CHOICE "What do you want to do?" 1 \
         "New container" \
-        "Add Docker / Portainer / NVIDIA GPU to a container" \
+        "Add Docker / Portainer / NVIDIA GPU / apps to a container" \
         "Update containers" \
         "Delete containers" \
         "Saved settings" \

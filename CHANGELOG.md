@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.0 — 2026-12-25
+
+### Added
+- Apps: Claude Code, Git + GitHub CLI and uv can be ticked under "Software" for a new container, or added to an existing one.
+- One app is one short script in `apps/`; a new file there shows up in the menu by itself.
+- `lxc_install_app.sh` and `lxc_create_base.sh --app NAME` (`LXC_APPS`).
+
 ## 2.4.0 — 2026-12-24
 
 ### Added

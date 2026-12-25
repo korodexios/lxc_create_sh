@@ -11,7 +11,7 @@
 _LXC_COMMON_LOADED=1
 
 # shellcheck disable=SC2034  # used by the scripts that source this file
-LXC_SCRIPTS_VERSION="2.4.0"
+LXC_SCRIPTS_VERSION="2.5.0"
 LXC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- Colors (off when stdout is not a terminal or NO_COLOR is set) ---
@@ -784,3 +784,29 @@ ct_setup_nvidia_docker() {
 # Does the container have a working NVIDIA driver?
 ct_has_nvidia() { ct_exec "$1" nvidia-smi -L >/dev/null 2>&1; }
 ct_has_docker() { ct_exec "$1" sh -c 'command -v docker' >/dev/null 2>&1; }
+
+# ===============================================================================
+# Apps: apps/<name>.sh, menu text in its "# name: ..." line
+# ===============================================================================
+
+APPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/apps"
+
+list_apps() {
+    local f
+    for f in "$APPS_DIR"/*.sh; do
+        if [[ -f "$f" ]]; then basename "$f" .sh; fi
+    done
+}
+
+app_label() {
+    local label
+    label="$(sed -n 's/^# name:[[:space:]]*//p' "$APPS_DIR/$1.sh" 2>/dev/null | head -1 | tr -d '\r')"
+    printf '%s' "${label:-$1}"
+}
+
+validate_app() {
+    if [[ ! "$1" =~ ^[a-z0-9][a-z0-9-]*$ || ! -f "$APPS_DIR/$1.sh" ]]; then
+        err "Unknown app: $1 (available: $(list_apps | tr '\n' ' '))"
+        return 1
+    fi
+}

@@ -53,6 +53,7 @@ WITH_PORTAINER=0
 PORTAINER_HTTP=0
 WITH_NVIDIA=0
 NVIDIA_ARGS=()                           # passed through to lxc_install_nvidia.sh
+APPS="${LXC_APPS:-}"                     # names from apps/, comma separated
 
 # GPU selection for the device passthrough at creation time (shared with the NVIDIA module)
 NVIDIA_GPUS=all
@@ -107,6 +108,8 @@ Extras:
   --docker              Install Docker afterwards
   --portainer           Install Docker + Portainer afterwards
   --portainer-http      Also expose Portainer HTTP port 9000
+  --app NAME            Install an app from apps/, repeatable (LXC_APPS="a,b";
+                        names: ./lxc_install_app.sh --list)
 
 NVIDIA GPU (see ./lxc_install_nvidia.sh --help; unset options use the saved defaults):
   --nvidia              Pass NVIDIA GPUs through and install the matching driver
@@ -167,6 +170,7 @@ while (( $# )); do
         --mp) need_arg "$@"; MOUNTS="${MOUNTS:+$MOUNTS,}$2"; shift 2 ;;
         --unattended-upgrades) UNATTENDED=1; shift ;;
         --docker) WITH_DOCKER=1; shift ;;
+        --app) need_arg "$@"; APPS="${APPS:+$APPS,}$2"; shift 2 ;;
         --portainer) WITH_DOCKER=1; WITH_PORTAINER=1; shift ;;
         --portainer-http) PORTAINER_HTTP=1; shift ;;
         --expire-password) EXPIRE_PASSWORD=1; shift ;;
@@ -213,6 +217,7 @@ OSTYPE=""
 SSH_KEY_FILE=""
 EXTRA_LIST=()
 MOUNT_LIST=()
+APP_LIST=()
 
 validate_all() {
     local errors=0 m u
@@ -253,6 +258,10 @@ validate_all() {
     if [[ -z "$PASSWORD" || "$PASSWORD" == *$'\n'* ]]; then
         err "Password must not be empty or contain a newline."; errors=$((errors + 1))
     fi
+
+    # Apps
+    read -ra APP_LIST <<< "${APPS//,/ }"
+    for u in "${APP_LIST[@]}"; do validate_app "$u" || errors=$((errors + 1)); done
 
     # NVIDIA
     if [[ "$WITH_NVIDIA" == 1 ]]; then
@@ -423,6 +432,7 @@ print_plan() {
     if (( ${#MOUNT_LIST[@]} > 0 )); then echo "Mounts          : ${MOUNTS}"; fi
     echo "Docker/Portainer: docker=$WITH_DOCKER portainer=$WITH_PORTAINER"
     echo "NVIDIA          : $([[ "$WITH_NVIDIA" == 1 ]] && echo "yes (GPUs $NVIDIA_GPUS${NVIDIA_ARGS[*]:+, ${NVIDIA_ARGS[*]}})" || echo no)"
+    echo "Apps            : ${APP_LIST[*]:-none}"
     echo "Password        : $([[ "$PASSWORD" == "$DEFAULT_PASSWORD" ]] && echo "$DEFAULT_PASSWORD (default)" || echo custom)$([[ "$EXPIRE_PASSWORD" == 1 ]] && echo ', must be changed at first login')"
     separator
 }
@@ -466,6 +476,7 @@ create_container() {
         if [[ "$WITH_DOCKER" == 1 ]]; then info "[dry-run] Then: lxc_install_docker.sh $CTID"; fi
         if [[ "$WITH_PORTAINER" == 1 ]]; then info "[dry-run] Then: lxc_install_portainer.sh $CTID"; fi
         if [[ "$WITH_NVIDIA" == 1 ]]; then info "[dry-run] Then: lxc_install_nvidia.sh --yes ${NVIDIA_ARGS[*]} $CTID"; fi
+        if (( ${#APP_LIST[@]} )); then info "[dry-run] Then: lxc_install_app.sh $CTID ${APP_LIST[*]}"; fi
         ok "Dry run finished — nothing was changed."
         exit 0
     fi
@@ -504,6 +515,10 @@ run_modules() {
     if [[ "$rc" == 0 && "$WITH_NVIDIA" == 1 ]]; then
         echo ""
         bash "$SCRIPT_DIR/lxc_install_nvidia.sh" --yes "${NVIDIA_ARGS[@]}" "$CTID" || rc=$?
+    fi
+    if [[ "$rc" == 0 ]] && (( ${#APP_LIST[@]} )); then
+        echo ""
+        bash "$SCRIPT_DIR/lxc_install_app.sh" "$CTID" "${APP_LIST[@]}" || rc=$?
     fi
     return "$rc"
 }
@@ -548,6 +563,6 @@ MODULES_RC=0
 run_modules || MODULES_RC=$?
 print_summary "$MODULES_RC"
 if [[ "$MODULES_RC" != 0 ]]; then
-    err "The container $CTID was created, but installing Docker/Portainer/NVIDIA failed (see above)."
-    die "Fix the cause and repeat that step: menu → 2) Add Docker / Portainer / NVIDIA GPU (nothing is installed twice)."
+    err "The container $CTID was created, but installing Docker/Portainer/NVIDIA/apps failed (see above)."
+    die "Fix the cause and repeat that step: menu → 2) Add Docker / Portainer / NVIDIA GPU / apps (nothing is installed twice)."
 fi

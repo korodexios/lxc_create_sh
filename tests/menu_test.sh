@@ -28,7 +28,7 @@ esac'
 export PATH="$T/bin:$PATH" LXC_NO_LOG=1 NO_COLOR=1 LXC_SYS_NET="$T/net"
 
 fresh_repo() {
-    rm -rf "$T/repo"; mkdir -p "$T/repo"; cp -R "$ROOT"/{*.sh,lib,profiles} "$T/repo/"
+    rm -rf "$T/repo"; mkdir -p "$T/repo"; cp -R "$ROOT"/{*.sh,lib,profiles,apps} "$T/repo/"
     # The real creation is replaced: record what the menu asked for
     printf '#!/usr/bin/env bash\necho "CREATE pass=$LXC_PASS $*"\n' > "$T/repo/lxc_create_base.sh"
 }
@@ -95,6 +95,46 @@ fresh_repo; menu '2\n1\n\n6\n'
 [[ "$RC" == 0 ]] || { echo "FAIL addons-back: exit $RC"; FAILS=$((FAILS+1)); }
 hasnt addons-back "failed"
 
+# Apps: listed under Software after Docker and Portainer, passed on by name
+fresh_repo; menu '1\n8\n3 5\n\n6\n'
+has apps "Claude Code"
+has apps "--app claude-code --app uv"
+
+# Apps are remembered, and can be taken out again
+menu '1\n\n6\n'
+has apps-remembered "--app claude-code --app uv"
+menu '1\n8\n0\n\n6\n'
+hasnt apps-removed "--app "
+
+# A new file in apps/ shows up in the menu by itself
+fresh_repo; printf '#!/usr/bin/env bash\n# name: Zed test app\n' > "$T/repo/apps/zed.sh"
+menu '1\n8\n6\n\n6\n'
+has drop-in "Zed test app"
+has drop-in "--app zed"
+
+# A saved app whose file is gone is dropped quietly
+fresh_repo; echo "APPS=gone,uv" > "$T/repo/.lxc_defaults"
+menu '1\n\n6\n'
+has gone "--app uv"
+hasnt gone "--app gone"
+
+# Add an app to an existing container
+fresh_repo; printf '#!/usr/bin/env bash\necho "APPRUN $*"\n' > "$T/repo/lxc_install_app.sh"
+menu '2\n1\n4\n6\n'
+has addon-app "APPRUN 101 git-gh"
+
+# Creation script: known apps are planned, unknown ones stop before anything happens
+fresh_repo; cp "$ROOT/lxc_create_base.sh" "$T/repo/"
+OUT="$(timeout 20 bash "$T/repo/lxc_create_base.sh" --dry-run --app uv --app git-gh 105 box 2>&1)"
+has base-apps "lxc_install_app.sh 105 uv git-gh"
+OUT="$(timeout 20 bash "$T/repo/lxc_create_base.sh" --dry-run --app nope 105 box 2>&1)"
+has base-unknown "Unknown app: nope"
+hasnt base-unknown "pct create"
+
+# Runner: refuses an unknown app, installs as the primary user
+OUT="$(timeout 20 bash "$T/repo/lxc_install_app.sh" 101 ../x 2>&1)"; 
+has runner-unknown "Unknown app"
+
 # Cancel creates nothing
 fresh_repo; menu '1\nq\n6\n'
 hasnt cancel "CREATE"
@@ -117,17 +157,20 @@ fresh_repo; NO_TEMPLATE=1 menu '1\n\n1\nq\n6\n'
 has no-template "failed"
 hasnt no-template "CREATE"
 
+# Every app has a menu name
+for f in "$ROOT"/apps/*.sh; do grep -q '^# name: .' "$f" || { echo "FAIL app-name: $f"; FAILS=$((FAILS+1)); }; done
+
 # Failed snapshot shows up in the update summary
 fresh_repo
 OUT="$(timeout 20 bash "$T/repo/all-lxc-update.sh" 2>&1)"
 has snapshot "Bez snapshotu: 101"
 
 # Installer: fresh install, then update keeps own settings and edited profiles
-mkdir -p "$T/src/lxc_create_sh-main" && cp -R "$ROOT"/{*.sh,lib,profiles} "$T/src/lxc_create_sh-main/"
+mkdir -p "$T/src/lxc_create_sh-main" && cp -R "$ROOT"/{*.sh,lib,profiles,apps} "$T/src/lxc_create_sh-main/"
 tar czf "$T/repo.tar.gz" -C "$T/src" lxc_create_sh-main
 install() { OUT="$(LXC_DIR="$T/inst" LXC_TARBALL_URL="file://$T/repo.tar.gz" bash "$ROOT/install.sh" </dev/null 2>&1)"; RC=$?; }
 install
-[[ "$RC" == 0 && -x "$T/inst/0_lxc_create.sh" ]] || { echo "FAIL install: $OUT"; FAILS=$((FAILS+1)); }
+[[ "$RC" == 0 && -x "$T/inst/0_lxc_create.sh" && -f "$T/inst/apps/uv.sh" ]] || { echo "FAIL install: $OUT"; FAILS=$((FAILS+1)); }
 echo "CORES=7" > "$T/inst/.lxc_defaults"; echo "# mine" > "$T/inst/profiles/small.conf"
 install
 [[ "$(cat "$T/inst/.lxc_defaults" 2>/dev/null)" == "CORES=7" && "$(cat "$T/inst/profiles/small.conf" 2>/dev/null)" == "# mine" ]] ||
